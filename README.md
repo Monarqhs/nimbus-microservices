@@ -1,46 +1,46 @@
 # Nimbus — Weather Microservices
 
-Mini project weather application yang dibangun dengan Go untuk mempelajari **arsitektur microservices** secara bertahap. Setiap service memakai *layered architecture* yang sama (Controller → Service → Repository → Model), lalu fokus belajarnya diletakkan pada apa yang terjadi **di antara** service: kepemilikan data, komunikasi sinkron, event asinkron, kegagalan parsial, dan observability.
+A mini weather application project built with Go to learn **microservices architecture** step by step. Every service uses the same *layered architecture* (Controller → Service → Repository → Model), while the actual learning focus sits on what happens **between** services: data ownership, synchronous communication, asynchronous events, partial failure, and observability.
 
-> **Catatan tujuan.** Repo ini sengaja dibangun sebagai *learning project* dengan urutan fase yang jelas. Bukan produk. Tapi semua pola yang dipakai di sini adalah pola yang sama yang akan kamu pakai di project produksi.
+> **Purpose note.** This repo is deliberately built as a *learning project* with a clear phased order. It's not a product. But every pattern used here is the same pattern you'll use in a production project.
 
 ---
 
-## Daftar Isi
+## Table of Contents
 
-- [Kenapa Weather App](#kenapa-weather-app)
-- [Arsitektur](#arsitektur)
-- [Peta Service](#peta-service)
-- [Prinsip Arsitektur](#prinsip-arsitektur)
-- [Struktur Repository](#struktur-repository)
-- [Anatomi Satu Service](#anatomi-satu-service)
-- [Kontrak API](#kontrak-api)
+- [Why a Weather App](#why-a-weather-app)
+- [Architecture](#architecture)
+- [Service Map](#service-map)
+- [Architectural Principles](#architectural-principles)
+- [Repository Structure](#repository-structure)
+- [Anatomy of One Service](#anatomy-of-one-service)
+- [API Contract](#api-contract)
 - [Event Contract](#event-contract)
 - [Tech Stack](#tech-stack)
-- [Roadmap Belajar](#roadmap-belajar)
-- [Menjalankan Secara Lokal](#menjalankan-secara-lokal)
-- [Deployment ke VPS](#deployment-ke-vps)
-- [Konvensi Kode](#konvensi-kode)
+- [Learning Roadmap](#learning-roadmap)
+- [Running Locally](#running-locally)
+- [Deployment to a VPS](#deployment-to-a-vps)
+- [Code Conventions](#code-conventions)
 - [Testing](#testing)
-- [Referensi](#referensi)
+- [References](#references)
 
 ---
 
-## Kenapa Weather App
+## Why a Weather App
 
-Weather app terlihat sepele, tapi punya properti yang pas untuk belajar microservices:
+A weather app looks trivial, but it has properties that are just right for learning microservices:
 
-| Properti | Kenapa penting |
+| Property | Why it matters |
 |---|---|
-| Ada dependency eksternal yang bisa lambat/mati | Circuit breaker, retry, timeout, dan fallback jadi punya alasan nyata — bukan teori |
-| Data punya TTL alami | Caching strategy jadi masuk akal, bukan optimasi prematur |
-| Ada state per-user (favorit, alert) | Butuh auth dan kepemilikan data yang terpisah |
-| Ada event yang wajar terjadi asinkron | Notifikasi cuaca adalah use case async yang jujur, bukan dipaksakan |
-| Domainnya mudah dipahami | Energi otak habis untuk belajar arsitektur, bukan untuk memahami business domain |
+| Has an external dependency that can be slow/down | Circuit breaker, retry, timeout, and fallback get a real reason to exist — not just theory |
+| Data has a natural TTL | Caching strategy makes sense instead of being premature optimization |
+| Has per-user state (favorites, alerts) | Requires auth and separate data ownership |
+| Has an event that's naturally asynchronous | Weather notifications are an honest async use case, not a forced one |
+| The domain is easy to understand | Mental energy goes into learning architecture, not into understanding the business domain |
 
 ---
 
-## Arsitektur
+## Architecture
 
 ```
                        ┌──────────────────────┐
@@ -85,92 +85,92 @@ Weather app terlihat sepele, tapi punya properti yang pas untuk belajar microser
                     └──────────────────┘
 ```
 
-**Infrastruktur pendukung:** Redis (cache + rate limit), Jaeger (tracing), Prometheus + Grafana (metrics), MailHog (SMTP palsu untuk dev).
+**Supporting infrastructure:** Redis (cache + rate limit), Jaeger (tracing), Prometheus + Grafana (metrics), MailHog (fake SMTP for dev).
 
 ---
 
-## Peta Service
+## Service Map
 
-| Service | Port | Kepemilikan Data | Alasan Berdiri Sendiri |
+| Service | Port | Data Ownership | Reason to Exist Separately |
 |---|---|---|---|
-| **gateway** | 8080 | — (stateless) | Satu-satunya pintu publik. Menampung *cross-cutting concerns* agar tidak diduplikasi di setiap service. |
-| **auth** | 8081 | `users`, `favorite_locations` | Pemilik identitas. Penerbit JWT. Satu-satunya yang boleh menyentuh data user. |
-| **location** | 8082 | `locations` (cache geocoding) | Dipakai bersama oleh Weather dan Gateway. Punya siklus hidup data yang berbeda (lokasi jarang berubah, cuaca berubah tiap jam). |
-| **weather** | 8083 | `observations` | Satu-satunya yang bicara ke provider eksternal. Titik isolasi kegagalan. |
-| **notification** | 8084 | `alert_rules`, `notification_log` | Bekerja secara asinkron dan bisa lambat (kirim email). Tidak boleh menahan request user. |
+| **gateway** | 8080 | — (stateless) | The single public entry point. Holds *cross-cutting concerns* so they aren't duplicated in every service. |
+| **auth** | 8081 | `users`, `favorite_locations` | Owner of identity. Issues JWTs. The only one allowed to touch user data. |
+| **location** | 8082 | `locations` (geocoding cache) | Shared by Weather and Gateway. Has a different data lifecycle (locations rarely change, weather changes hourly). |
+| **weather** | 8083 | `observations` | The only one that talks to the external provider. The failure isolation point. |
+| **notification** | 8084 | `alert_rules`, `notification_log` | Works asynchronously and can be slow (sending emails). Must not block the user request. |
 
-### Kenapa bukan lebih sedikit?
+### Why not fewer?
 
-Setiap service di atas menjawab satu pertanyaan pembelajaran yang tidak bisa dijawab service lain:
+Each service above answers one learning question that no other service can answer:
 
-- **Location** → "Bagaimana satu service memanggil service lain secara sinkron, dan apa yang terjadi kalau yang dipanggil mati?"
-- **Weather** → "Bagaimana mengisolasi dependency eksternal yang tidak bisa saya kontrol?"
-- **Notification** → "Bagaimana memisahkan pekerjaan yang lambat dari jalur request, dan apa konsekuensinya?"
+- **Location** → "How does one service call another synchronously, and what happens when the callee is down?"
+- **Weather** → "How do I isolate an external dependency I don't control?"
+- **Notification** → "How do I separate slow work from the request path, and what are the consequences?"
 
-Hapus salah satunya, hilang satu pelajaran inti.
+Remove any one of them, and one core lesson disappears.
 
-### Kenapa bukan lebih banyak?
+### Why not more?
 
-Karena tiap service tambahan menambah biaya operasional (satu Dockerfile, satu DB, satu migrasi, satu deploy) tanpa menambah konsep baru. Lima sudah cukup untuk memunculkan **semua** masalah khas microservices dalam skala yang masih bisa dipegang satu orang.
+Because every additional service adds operational cost (one more Dockerfile, one more DB, one more migration, one more deploy) without adding a new concept. Five is enough to surface **all** the classic microservices problems at a scale one person can still hold in their head.
 
 ---
 
-## Prinsip Arsitektur
+## Architectural Principles
 
-### 1. Database per service — tanpa kompromi
+### 1. Database per service — no compromise
 
-Setiap service punya instance PostgreSQL sendiri. **Tidak ada** shared database, **tidak ada** shared schema, **tidak ada** cross-service JOIN.
+Every service has its own PostgreSQL instance. **No** shared database, **no** shared schema, **no** cross-service JOIN.
 
 ```
 ✅ weather-service → HTTP GET location-service/internal/v1/geocode
 ❌ weather-service → SELECT * FROM location_db.locations
 ```
 
-Ini terasa merepotkan, dan memang itu intinya. Rasa repot itulah yang mengajarkan kenapa batas service harus dipilih dengan hati-hati. Kalau dua service terus-menerus saling memanggil untuk data yang sama, itu sinyal bahwa batasnya salah.
+This feels inconvenient, and that's the point. That friction is exactly what teaches you why service boundaries need to be chosen carefully. If two services keep calling each other for the same piece of data, that's a signal the boundary is wrong.
 
-### 2. Dependency mengalir ke dalam
+### 2. Dependencies flow inward
 
 ```
 Controller → Service → Repository → Model
                     ↘ Client (outbound)
 ```
 
-`Service` boleh memanggil `Repository` dan `Client`. `Repository` **tidak boleh** memanggil `Service`. `Model` tidak tahu apa-apa tentang HTTP.
+`Service` may call `Repository` and `Client`. `Repository` **must not** call `Service`. `Model` knows nothing about HTTP.
 
-### 3. Client adalah warga kelas satu
+### 3. Client is a first-class citizen
 
-Ini satu-satunya penambahan struktural dibanding layered architecture pada monolit. Layer `internal/client/` sejajar dengan `internal/repository/` — keduanya adalah *outbound adapter*, bedanya hanya satu bicara ke database dan satu bicara ke jaringan.
+This is the only structural addition compared to layered architecture in a monolith. The `internal/client/` layer sits alongside `internal/repository/` — both are *outbound adapters*, the only difference being one talks to a database and the other talks over the network.
 
 ```
 internal/
-├── repository/   ← keluar ke database (milik sendiri)
-└── client/       ← keluar ke service lain / API eksternal
+├── repository/   ← outbound to the database (owned by this service)
+└── client/       ← outbound to other services / external APIs
 ```
 
-Keduanya dideklarasikan sebagai **interface** di layer service, sehingga bisa di-mock saat testing.
+Both are declared as **interfaces** at the service layer, so they can be mocked in tests.
 
-### 4. Tidak ada panggilan sinkron berantai lebih dari satu hop
+### 4. No synchronous call chains longer than one hop
 
-`gateway → weather → location` sudah dua hop dan itu batasnya. Kalau butuh tiga hop, pertanda datanya harus di-cache atau dipindah lewat event.
+`gateway → weather → location` is already two hops, and that's the limit. If you need a third hop, that's a sign the data should be cached or moved through an event instead.
 
-### 5. Setiap request punya identitas
+### 5. Every request has an identity
 
-`X-Correlation-ID` dibuat di gateway dan diteruskan ke semua service, masuk ke setiap baris log dan setiap span trace. Tanpa ini, debugging di sistem terdistribusi adalah menebak-nebak.
+`X-Correlation-ID` is generated at the gateway and forwarded to every service, landing in every log line and every trace span. Without this, debugging a distributed system is just guessing.
 
-### 6. Degradasi lebih baik daripada mati
+### 6. Degrade rather than die
 
-Kalau Location Service mati, Weather Service tetap melayani request yang memakai koordinat langsung (`?lat=&lon=`) dan hanya menolak request berbasis nama kota. Kalau Redis mati, semua tetap jalan — hanya lebih lambat.
+If Location Service goes down, Weather Service still serves requests that use coordinates directly (`?lat=&lon=`) and only rejects city-name-based requests. If Redis goes down, everything still works — just slower.
 
 ---
 
-## Struktur Repository
+## Repository Structure
 
 ```
 nimbus/
-├── go.work                          # Go workspace — mengikat semua module
+├── go.work                          # Go workspace — binds all modules together
 ├── Makefile
-├── docker-compose.yml               # stack development lengkap
-├── docker-compose.prod.yml          # override untuk VPS
+├── docker-compose.yml               # full development stack
+├── docker-compose.prod.yml          # override for VPS
 ├── .env.example
 ├── .golangci.yml
 │
@@ -179,25 +179,25 @@ nimbus/
 │   ├── auth/
 │   ├── location/
 │   ├── weather/
-│   └── notification/                # struktur internal identik, lihat bagian berikutnya
+│   └── notification/                # identical internal structure, see next section
 │
-├── pkg/                             # Go module bersama: nimbus/pkg
+├── pkg/                             # shared Go module: nimbus/pkg
 │   ├── config/
-│   │   └── config.go                # loader env berbasis APP_ENV
+│   │   └── config.go                # env loader based on APP_ENV
 │   ├── logger/
-│   │   └── logger.go                # zap, structured, otomatis inject correlation_id
+│   │   └── logger.go                # zap, structured, auto-injects correlation_id
 │   ├── response/
-│   │   └── response.go              # envelope response standar
+│   │   └── response.go              # standard response envelope
 │   ├── apperror/
-│   │   └── error.go                 # tipe error domain + mapping ke HTTP status
+│   │   └── error.go                 # domain error types + mapping to HTTP status
 │   ├── httpclient/
-│   │   ├── client.go                # HTTP client dengan timeout & propagasi header
+│   │   ├── client.go                # HTTP client with timeout & header propagation
 │   │   ├── retry.go                 # exponential backoff + jitter
 │   │   └── breaker.go               # circuit breaker (sony/gobreaker)
 │   ├── broker/
-│   │   ├── broker.go                # interface Publisher & Subscriber
-│   │   ├── nats.go                  # adapter NATS JetStream
-│   │   └── event.go                 # envelope event standar
+│   │   ├── broker.go                # Publisher & Subscriber interfaces
+│   │   ├── nats.go                  # NATS JetStream adapter
+│   │   └── event.go                 # standard event envelope
 │   ├── middleware/
 │   │   ├── correlation.go
 │   │   ├── logging.go
@@ -207,17 +207,17 @@ nimbus/
 │   ├── crypto/
 │   ├── validator/
 │   └── telemetry/
-│       └── tracer.go                # setup OpenTelemetry → Jaeger
+│       └── tracer.go                # OpenTelemetry → Jaeger setup
 │
 ├── deploy/
 │   ├── caddy/
-│   │   └── Caddyfile                # reverse proxy + TLS otomatis
+│   │   └── Caddyfile                # reverse proxy + automatic TLS
 │   ├── prometheus/
 │   │   └── prometheus.yml
 │   ├── grafana/
 │   │   └── dashboards/
 │   └── vps/
-│       ├── bootstrap.sh             # setup awal VPS
+│       ├── bootstrap.sh             # initial VPS setup
 │       └── deploy.sh                # pull image + restart
 │
 ├── docs/
@@ -228,7 +228,7 @@ nimbus/
 │   ├── api/
 │   │   └── openapi.yaml
 │   └── learning/
-│       ├── phase-1-notes.md         # catatan belajar per fase
+│       ├── phase-1-notes.md         # per-phase learning notes
 │       └── ...
 │
 ├── scripts/
@@ -238,12 +238,12 @@ nimbus/
 └── .github/
     └── workflows/
         ├── ci.yml                   # lint + test + build
-        └── deploy.yml               # build image → GHCR → SSH ke VPS
+        └── deploy.yml               # build image → GHCR → SSH to VPS
 ```
 
-### Kenapa monorepo
+### Why a monorepo
 
-Untuk belajar, polyrepo hanya menambah gesekan tanpa menambah ilmu: lima repo, lima CI pipeline, versioning shared library yang menyakitkan. Monorepo dengan `go.work` memberi kamu isolasi service (setiap service punya `go.mod` sendiri, dependency terpisah, build image terpisah) tanpa biaya koordinasi.
+For learning purposes, a polyrepo only adds friction without adding knowledge: five repos, five CI pipelines, painful shared-library versioning. A monorepo with `go.work` gives you service isolation (each service has its own `go.mod`, separate dependencies, separate image build) without the coordination overhead.
 
 ```go
 // go.work
@@ -261,20 +261,20 @@ use (
 
 ---
 
-## Anatomi Satu Service
+## Anatomy of One Service
 
-Setiap service di `services/` mengikuti struktur yang **persis sama**. Konsistensi ini disengaja — begitu kamu paham satu service, kamu paham semuanya.
+Every service in `services/` follows the **exact same** structure. This consistency is intentional — once you understand one service, you understand all of them.
 
 ```
 services/weather/
 ├── cmd/
 │   └── api/
-│       └── main.go                  # wiring dependency, satu-satunya tempat `new`
+│       └── main.go                  # dependency wiring, the only place that calls `new`
 ├── internal/
 │   ├── config/
-│   │   └── config.go                # config spesifik service ini
+│   │   └── config.go                # config specific to this service
 │   ├── controller/
-│   │   └── weather_controller.go    # HTTP handler, parsing, validasi bentuk
+│   │   └── weather_controller.go    # HTTP handler, parsing, shape validation
 │   ├── dto/
 │   │   ├── request/
 │   │   │   └── weather_request.go
@@ -286,8 +286,8 @@ services/weather/
 │   │   └── observation_repository.go
 │   ├── client/
 │   │   ├── location_client.go       # → location-service (internal)
-│   │   ├── openmeteo_client.go      # → provider eksternal (primary)
-│   │   └── openweather_client.go    # → provider eksternal (fallback)
+│   │   ├── openmeteo_client.go      # → external provider (primary)
+│   │   └── openweather_client.go    # → external provider (fallback)
 │   ├── model/
 │   │   └── observation.go
 │   ├── middleware/
@@ -303,7 +303,7 @@ services/weather/
 └── go.sum
 ```
 
-### Contoh: bagaimana layer client dipakai
+### Example: how the client layer is used
 
 ```go
 // internal/service/weather_service.go
@@ -314,36 +314,36 @@ type WeatherService interface {
 
 type weatherService struct {
     repo        repository.ObservationRepository
-    locationCli client.LocationClient     // interface, bukan struct konkret
+    locationCli client.LocationClient     // interface, not a concrete struct
     providers   []client.WeatherProvider  // primary + fallback
     cache       cache.Cache
     log         logger.Logger
 }
 
 func (s *weatherService) GetCurrentByCity(ctx context.Context, city string) (*response.WeatherResponse, error) {
-    // 1. Panggilan sinkron ke service lain — bisa gagal, harus ditangani
+    // 1. Synchronous call to another service — can fail, must be handled
     coord, err := s.locationCli.Geocode(ctx, city)
     if err != nil {
         if errors.Is(err, apperror.ErrUpstreamUnavailable) {
-            // Degradasi: beri tahu client agar memakai koordinat langsung
+            // Degrade: tell the client to use coordinates directly instead
             return nil, apperror.ErrServiceDegraded.
                 WithHint("location service unavailable, use ?lat=&lon= instead")
         }
         return nil, err
     }
 
-    // 2. Cache dulu sebelum keluar ke internet
+    // 2. Check the cache before going out to the internet
     if cached, ok := s.cache.Get(ctx, cacheKey(coord)); ok {
         return cached, nil
     }
 
-    // 3. Provider eksternal dengan fallback berurutan
+    // 3. External provider with sequential fallback
     obs, err := s.fetchWithFallback(ctx, coord)
     if err != nil {
         return nil, err
     }
 
-    // 4. Simpan + terbitkan event untuk konsumer asinkron
+    // 4. Persist + publish an event for async consumers
     _ = s.repo.Save(ctx, obs)
     s.publishWeatherUpdated(ctx, obs)
 
@@ -351,43 +351,43 @@ func (s *weatherService) GetCurrentByCity(ctx context.Context, city string) (*re
 }
 ```
 
-Perhatikan: `weatherService` tidak tahu bahwa `locationCli` bicara lewat HTTP. Kalau suatu hari diganti gRPC atau bahkan digabung ke dalam proses yang sama, business logic tidak berubah sebaris pun. Itulah nilai dari interface di batas layer.
+Notice: `weatherService` has no idea that `locationCli` talks over HTTP. If it were replaced with gRPC someday, or even merged into the same process, the business logic wouldn't change by a single line. That's the value of putting an interface at the layer boundary.
 
 ---
 
-## Kontrak API
+## API Contract
 
-### Publik (lewat gateway, prefix `/api/v1`)
+### Public (through the gateway, prefix `/api/v1`)
 
-| Method | Endpoint | Auth | Keterangan |
+| Method | Endpoint | Auth | Notes |
 |---|---|---|---|
-| `POST` | `/auth/register` | — | Registrasi user baru |
-| `POST` | `/auth/login` | — | Menerbitkan access + refresh token |
-| `POST` | `/auth/refresh` | — | Tukar refresh token |
-| `GET` | `/auth/me` | ✅ | Profil user saat ini |
-| `GET` | `/favorites` | ✅ | Daftar lokasi favorit |
-| `POST` | `/favorites` | ✅ | Tambah lokasi favorit |
-| `DELETE` | `/favorites/:id` | ✅ | Hapus favorit |
-| `GET` | `/locations/search?q=` | ✅ | Cari kota (geocoding) |
-| `GET` | `/weather/current?city=` | ✅ | Cuaca saat ini (atau `?lat=&lon=`) |
-| `GET` | `/weather/forecast?city=&days=` | ✅ | Prakiraan hingga 7 hari |
-| `GET` | `/alerts` | ✅ | Daftar aturan alert |
-| `POST` | `/alerts` | ✅ | Buat aturan alert |
-| `DELETE` | `/alerts/:id` | ✅ | Hapus aturan alert |
+| `POST` | `/auth/register` | — | Register a new user |
+| `POST` | `/auth/login` | — | Issues access + refresh tokens |
+| `POST` | `/auth/refresh` | — | Exchange a refresh token |
+| `GET` | `/auth/me` | ✅ | Current user profile |
+| `GET` | `/favorites` | ✅ | List favorite locations |
+| `POST` | `/favorites` | ✅ | Add a favorite location |
+| `DELETE` | `/favorites/:id` | ✅ | Remove a favorite |
+| `GET` | `/locations/search?q=` | ✅ | Search for a city (geocoding) |
+| `GET` | `/weather/current?city=` | ✅ | Current weather (or `?lat=&lon=`) |
+| `GET` | `/weather/forecast?city=&days=` | ✅ | Forecast up to 7 days |
+| `GET` | `/alerts` | ✅ | List alert rules |
+| `POST` | `/alerts` | ✅ | Create an alert rule |
+| `DELETE` | `/alerts/:id` | ✅ | Remove an alert rule |
 
-### Internal (antar service, prefix `/internal/v1`, tidak diekspos gateway)
+### Internal (between services, prefix `/internal/v1`, not exposed by the gateway)
 
-| Service | Endpoint | Dipanggil oleh |
+| Service | Endpoint | Called by |
 |---|---|---|
 | location | `GET /internal/v1/geocode?q=` | weather |
 | location | `GET /internal/v1/reverse?lat=&lon=` | weather |
 | weather | `GET /internal/v1/current?lat=&lon=` | notification |
 
-Endpoint internal diamankan dengan header `X-Internal-Token` (shared secret) dan hanya dengarkan di network Docker internal.
+Internal endpoints are secured with an `X-Internal-Token` header (shared secret) and only listen on the internal Docker network.
 
-### Envelope response standar
+### Standard response envelope
 
-Semua service, tanpa kecuali, mengembalikan bentuk yang sama:
+Every service, without exception, returns the same shape:
 
 ```json
 {
@@ -414,7 +414,7 @@ Semua service, tanpa kecuali, mengembalikan bentuk yang sama:
 
 ## Event Contract
 
-Semua event memakai envelope yang sama dan dipublish ke NATS JetStream.
+All events use the same envelope and are published to NATS JetStream.
 
 ```json
 {
@@ -433,112 +433,112 @@ Semua event memakai envelope yang sama dan dipublish ke NATS JetStream.
 | `weather.updated` | weather | notification | `location_id`, `lat`, `lon`, `temp_c`, `condition`, `precipitation_mm` |
 | `notification.sent` | notification | — (audit) | `notification_id`, `user_id`, `channel`, `status` |
 
-### Aturan konsumer
+### Consumer rules
 
-1. **Durable subscription.** Consumer punya nama tetap agar pesan tidak hilang saat service restart.
-2. **Idempotency wajib.** `event_id` disimpan di tabel `processed_events`. Pesan yang sama diproses dua kali harus menghasilkan efek yang sama. NATS menjamin *at-least-once*, bukan *exactly-once* — jadi duplikat **akan** terjadi.
-3. **Ack setelah selesai, bukan sebelum.** Kalau proses gagal, `Nak()` agar dikirim ulang.
-4. **Max delivery + DLQ.** Setelah 5 kali gagal, pesan masuk `weather.updated.dlq` untuk diperiksa manual.
+1. **Durable subscription.** The consumer has a fixed name so messages aren't lost when the service restarts.
+2. **Idempotency is mandatory.** `event_id` is stored in a `processed_events` table. The same message processed twice must produce the same effect. NATS guarantees *at-least-once*, not *exactly-once* — so duplicates **will** happen.
+3. **Ack after finishing, not before.** If processing fails, call `Nak()` so it gets redelivered.
+4. **Max delivery + DLQ.** After 5 failures, the message goes into `weather.updated.dlq` for manual inspection.
 
 ---
 
 ## Tech Stack
 
-| Kategori | Pilihan | Alasan |
+| Category | Choice | Reason |
 |---|---|---|
-| Bahasa | Go 1.22+ | Workspace, binary kecil, cocok untuk container |
-| HTTP framework | Gin | Konsisten dengan project base |
-| ORM | GORM | Konsisten dengan project base |
-| Database | PostgreSQL 16 (satu instance per service) | Isolasi data yang sungguhan |
-| Cache | Redis 7 | Cache cuaca + rate limit gateway |
-| Message broker | NATS JetStream | ~15MB, persistence, jauh lebih ringan dari Kafka |
-| Logging | zap (structured JSON) | Wajib untuk sistem terdistribusi |
-| Tracing | OpenTelemetry → Jaeger | Melihat satu request melintasi lima service |
+| Language | Go 1.22+ | Workspaces, small binaries, container-friendly |
+| HTTP framework | Gin | Consistent with the base project |
+| ORM | GORM | Consistent with the base project |
+| Database | PostgreSQL 16 (one instance per service) | Genuine data isolation |
+| Cache | Redis 7 | Weather cache + gateway rate limiting |
+| Message broker | NATS JetStream | ~15MB, persistence, far lighter than Kafka |
+| Logging | zap (structured JSON) | Mandatory for a distributed system |
+| Tracing | OpenTelemetry → Jaeger | See one request cross five services |
 | Metrics | Prometheus + Grafana | RED metrics per service |
-| Migration | golang-migrate | Migrasi per service, terpisah |
-| Validation | go-playground/validator | Konsisten dengan project base |
-| Circuit breaker | sony/gobreaker | Sederhana, cukup |
-| Provider cuaca | Open-Meteo (primary), OpenWeatherMap (fallback) | Open-Meteo gratis tanpa API key — siapa pun bisa clone dan langsung jalan |
-| Reverse proxy | Caddy | TLS otomatis, konfigurasi lima baris |
+| Migration | golang-migrate | Migrations per service, kept separate |
+| Validation | go-playground/validator | Consistent with the base project |
+| Circuit breaker | sony/gobreaker | Simple, sufficient |
+| Weather provider | Open-Meteo (primary), OpenWeatherMap (fallback) | Open-Meteo is free with no API key — anyone can clone and run it immediately |
+| Reverse proxy | Caddy | Automatic TLS, five-line config |
 
-### Kenapa REST, bukan gRPC
+### Why REST, not gRPC
 
-Lihat `docs/adr/0002-rest-over-grpc.md`. Ringkasnya: gRPC menambah protobuf, code generation, dan tooling debugging baru — semuanya kompleksitas yang **tidak** mengajarkan konsep microservices, hanya mengajarkan gRPC. Setelah fondasi kuat, mengganti transport adalah latihan tersendiri yang bagus justru karena layer `client/` sudah berupa interface.
+See `docs/adr/0002-rest-over-grpc.md`. In short: gRPC adds protobuf, code generation, and new debugging tooling — all complexity that **doesn't** teach microservices concepts, it only teaches gRPC. Once the foundation is solid, swapping the transport is a great follow-up exercise, precisely because the `client/` layer is already an interface.
 
-### Kenapa NATS, bukan Kafka
+### Why NATS, not Kafka
 
-Lihat `docs/adr/0003-nats-over-kafka.md`. Kafka butuh Zookeeper/KRaft, konfigurasi partisi, dan ~1GB RAM sebelum berguna. Untuk memahami *konsep* publish/subscribe, durable consumer, dan at-least-once delivery, NATS JetStream memberikan 100% pelajarannya dengan 10% biayanya.
-
----
-
-## Roadmap Belajar
-
-Kerjakan berurutan. Setiap fase punya *checkpoint* — pertanyaan yang harus bisa kamu jawab sebelum lanjut. Kalau belum bisa menjawabnya, jangan lanjut.
-
-### Fase 0 — Fondasi
-Monorepo, `go.work`, shared `pkg/`, Makefile, `docker-compose.yml` kosong dengan Postgres + Redis, health check endpoint di setiap service.
-
-**Checkpoint:** Kenapa `pkg/` jadi module terpisah, bukan folder biasa di dalam salah satu service?
+See `docs/adr/0003-nats-over-kafka.md`. Kafka needs Zookeeper/KRaft, partition configuration, and ~1GB of RAM before it's useful. To understand the *concepts* of publish/subscribe, durable consumers, and at-least-once delivery, NATS JetStream delivers 100% of the lesson at 10% of the cost.
 
 ---
 
-### Fase 1 — Gateway + Auth
-Register, login, JWT, refresh token. Gateway memvalidasi JWT secara lokal (bukan memanggil auth-service tiap request) dan meneruskan `X-User-ID` ke hilir. Rate limit berbasis Redis.
+## Learning Roadmap
 
-**Yang dipelajari:** Titik masuk tunggal, cross-cutting concern, stateless authentication.
+Work through these in order. Each phase has a *checkpoint* — a question you should be able to answer before moving on. If you can't answer it yet, don't move on.
 
-**Checkpoint:** Kenapa gateway memvalidasi JWT sendiri alih-alih memanggil auth-service? Apa yang kamu korbankan dengan pilihan itu? *(Petunjuk: revokasi token.)*
+### Phase 0 — Foundation
+Monorepo, `go.work`, shared `pkg/`, Makefile, an empty `docker-compose.yml` with Postgres + Redis, a health check endpoint on every service.
 
----
-
-### Fase 2 — Location + Weather
-Panggilan sinkron pertama antar service. Adapter provider eksternal. Cache Redis dengan TTL.
-
-**Yang dipelajari:** Service-to-service call, adapter pattern, cache strategy.
-
-**Checkpoint:** Matikan location-service (`docker compose stop location`), lalu panggil `/weather/current?city=Cirebon`. Apa yang terjadi? Berapa lama request menggantung? Apakah itu perilaku yang kamu inginkan?
+**Checkpoint:** Why is `pkg/` a separate module instead of a regular folder inside one of the services?
 
 ---
 
-### Fase 3 — Resilience
-Timeout eksplisit di setiap panggilan keluar. Retry dengan exponential backoff + jitter. Circuit breaker. Graceful degradation. Correlation ID yang mengalir ke semua log.
+### Phase 1 — Gateway + Auth
+Register, login, JWT, refresh token. The gateway validates the JWT locally (instead of calling auth-service on every request) and forwards `X-User-ID` downstream. Redis-based rate limiting.
 
-**Yang dipelajari:** Kegagalan parsial — masalah paling khas microservices yang tidak pernah muncul di monolit.
+**What you learn:** Single entry point, cross-cutting concerns, stateless authentication.
 
-**Checkpoint:** Buat location-service merespons dalam 10 detik (tambahkan `time.Sleep`). Pastikan weather-service menyerah dalam 2 detik, membuka circuit setelah 5 kegagalan berturut-turut, lalu mencoba lagi setelah 30 detik. Buktikan lewat log.
-
----
-
-### Fase 4 — Async
-NATS JetStream. Event `user.registered` (welcome email) dulu — yang sederhana. Lalu `weather.updated` (evaluasi alert) — yang punya payload nyata. Notification-service dengan tabel `processed_events` untuk idempotency dan DLQ.
-
-**Yang dipelajari:** Event-driven, eventual consistency, at-least-once delivery, idempotency.
-
-**Checkpoint:** Publish event `weather.updated` yang sama dua kali dengan `event_id` identik. Pastikan email hanya terkirim sekali. Lalu matikan notification-service, publish 10 event, nyalakan lagi — pastikan kesepuluhnya terproses.
+**Checkpoint:** Why does the gateway validate the JWT itself instead of calling auth-service? What do you give up with that choice? *(Hint: token revocation.)*
 
 ---
 
-### Fase 5 — Observability
-OpenTelemetry di semua service, ekspor ke Jaeger. Endpoint `/metrics` dengan RED metrics (Rate, Errors, Duration). Dashboard Grafana. Endpoint `/health` vs `/ready` yang dibedakan dengan benar.
+### Phase 2 — Location + Weather
+The first synchronous call between services. External provider adapter. Redis cache with a TTL.
 
-**Yang dipelajari:** Melihat sistem terdistribusi. Ini fase yang paling sering dilewati orang, dan justru yang paling mengubah cara berpikir.
+**What you learn:** Service-to-service calls, the adapter pattern, cache strategy.
 
-**Checkpoint:** Buka satu trace di Jaeger untuk request `/weather/current?city=Bandung`. Kamu harus bisa melihat span: gateway → weather → location → Open-Meteo, lengkap dengan durasi masing-masing. Bagian mana yang paling lambat?
-
----
-
-### Fase 6 — Deploy ke VPS
-GitHub Actions membangun image ke GHCR. Caddy sebagai reverse proxy dengan TLS otomatis. `docker-compose.prod.yml`. Manajemen secret. Backup database.
-
-**Yang dipelajari:** Perbedaan nyata antara konfigurasi dev dan prod.
-
-**Checkpoint:** Restart VPS. Apakah semua service naik kembali dengan urutan yang benar tanpa intervensi manual?
+**Checkpoint:** Stop location-service (`docker compose stop location`), then call `/weather/current?city=Cirebon`. What happens? How long does the request hang? Is that the behavior you want?
 
 ---
 
-## Menjalankan Secara Lokal
+### Phase 3 — Resilience
+Explicit timeouts on every outbound call. Retry with exponential backoff + jitter. Circuit breaker. Graceful degradation. A correlation ID flowing through every log line.
 
-### Prasyarat
+**What you learn:** Partial failure — the most distinctive microservices problem, one that never shows up in a monolith.
+
+**Checkpoint:** Make location-service respond after a 10-second delay (add `time.Sleep`). Confirm weather-service gives up after 2 seconds, opens the circuit after 5 consecutive failures, and retries after 30 seconds. Prove it from the logs.
+
+---
+
+### Phase 4 — Async
+NATS JetStream. Start with the `user.registered` event (welcome email) — the simple one. Then `weather.updated` (alert evaluation) — the one with a real payload. Notification-service with a `processed_events` table for idempotency and a DLQ.
+
+**What you learn:** Event-driven design, eventual consistency, at-least-once delivery, idempotency.
+
+**Checkpoint:** Publish the same `weather.updated` event twice with an identical `event_id`. Confirm the email is sent only once. Then stop notification-service, publish 10 events, start it back up — confirm all 10 get processed.
+
+---
+
+### Phase 5 — Observability
+OpenTelemetry across all services, exported to Jaeger. A `/metrics` endpoint with RED metrics (Rate, Errors, Duration). A Grafana dashboard. `/health` vs `/ready` endpoints properly distinguished.
+
+**What you learn:** Actually *seeing* a distributed system. This is the phase most people skip, and the one that changes how you think the most.
+
+**Checkpoint:** Open a single trace in Jaeger for the request `/weather/current?city=Bandung`. You should be able to see the spans: gateway → weather → location → Open-Meteo, each with its own duration. Which part is the slowest?
+
+---
+
+### Phase 6 — Deploy to a VPS
+GitHub Actions builds images and pushes them to GHCR. Caddy as a reverse proxy with automatic TLS. `docker-compose.prod.yml`. Secret management. Database backups.
+
+**What you learn:** The real difference between dev and prod configuration.
+
+**Checkpoint:** Restart the VPS. Do all services come back up in the right order without manual intervention?
+
+---
+
+## Running Locally
+
+### Prerequisites
 
 ```bash
 go version              # 1.22+
@@ -553,126 +553,126 @@ git clone https://github.com/<username>/nimbus.git
 cd nimbus
 
 cp .env.example .env
-# Buka .env — untuk development tidak ada yang wajib diisi.
-# OPENWEATHER_API_KEY opsional (fallback provider). Tanpa itu, Open-Meteo tetap jalan.
+# Open .env — nothing is required for development.
+# OPENWEATHER_API_KEY is optional (fallback provider). Without it, Open-Meteo still works.
 
-make up          # menyalakan seluruh stack
-make migrate     # menjalankan migrasi di semua service
-make seed        # data contoh (opsional)
+make up          # start the whole stack
+make migrate     # run migrations across all services
+make seed        # sample data (optional)
 ```
 
-### Verifikasi
+### Verify
 
 ```bash
-make health      # cek /health semua service
+make health      # check /health on every service
 
 curl -s localhost:8080/api/v1/weather/current?city=Cirebon | jq
 ```
 
-### Antarmuka pendukung
+### Supporting interfaces
 
-| Layanan | URL |
+| Service | URL |
 |---|---|
 | API Gateway | http://localhost:8080 |
 | Jaeger (tracing) | http://localhost:16686 |
 | Grafana | http://localhost:3000 (admin/admin) |
 | Prometheus | http://localhost:9090 |
 | NATS monitoring | http://localhost:8222 |
-| MailHog (inbox palsu) | http://localhost:8025 |
+| MailHog (fake inbox) | http://localhost:8025 |
 
-### Perintah harian
+### Everyday commands
 
 ```bash
-make up                    # nyalakan semua
-make down                  # matikan semua
-make logs                  # ikuti log semua service
-make logs SVC=weather      # log satu service
-make restart SVC=weather   # restart satu service
-make dev SVC=weather       # jalankan satu service dengan hot reload (air), sisanya di Docker
+make up                    # start everything
+make down                  # stop everything
+make logs                  # tail logs for all services
+make logs SVC=weather      # logs for one service
+make restart SVC=weather   # restart one service
+make dev SVC=weather       # run one service with hot reload (air), rest stays in Docker
 
-make test                  # semua test
+make test                  # all tests
 make test-unit
 make test-integration
 make lint
 make fmt
 
-make migrate               # migrasi semua service
+make migrate               # migrate all services
 make migrate-up SVC=auth
 make migrate-down SVC=auth
-make migration SVC=auth NAME=add_phone_column   # buat file migrasi baru
+make migration SVC=auth NAME=add_phone_column   # create a new migration file
 ```
 
-### Alur pengembangan yang direkomendasikan
+### Recommended development flow
 
-Jalankan semua di Docker, kecuali service yang sedang kamu kerjakan:
+Run everything in Docker except the service you're actively working on:
 
 ```bash
 make up
-make dev SVC=weather     # weather jalan di host dengan hot reload
+make dev SVC=weather     # weather runs on the host with hot reload
 ```
 
-Ini memberi kamu loop iterasi 1–2 detik alih-alih rebuild image tiap perubahan.
+This gives you a 1–2 second iteration loop instead of rebuilding the image on every change.
 
 ---
 
-## Deployment ke VPS
+## Deployment to a VPS
 
-Target: satu VPS kecil (2 vCPU / 4GB RAM sudah cukup lapang untuk seluruh stack) yang menjalankan `docker compose` di belakang Caddy.
+Target: one small VPS (2 vCPU / 4GB RAM is plenty for the whole stack) running `docker compose` behind Caddy.
 
-### Topologi
+### Topology
 
 ```
 Internet
-   │ :443 (TLS otomatis via Let's Encrypt)
+   │ :443 (automatic TLS via Let's Encrypt)
    ▼
 ┌──────────┐
-│  Caddy   │  ← satu-satunya port yang terbuka ke publik
+│  Caddy   │  ← the only port exposed to the public
 └────┬─────┘
      │ internal Docker network
      ▼
 ┌──────────┐
-│ Gateway  │  ← service lain TIDAK memublikasikan port ke host
+│ Gateway  │  ← other services do NOT publish ports to the host
 └────┬─────┘
      ▼
  auth, location, weather, notification, postgres ×4, redis, nats
 ```
 
-**Aturan keamanan:** hanya Caddy yang mem-publish port ke host. Semua service lain berkomunikasi lewat Docker network internal. Tidak ada Postgres yang terekspos ke internet.
+**Security rule:** only Caddy publishes a port to the host. Every other service communicates over the internal Docker network. No Postgres instance is exposed to the internet.
 
-### Bootstrap VPS (sekali saja)
+### Bootstrap the VPS (one time)
 
 ```bash
 scp deploy/vps/bootstrap.sh user@vps:~
 ssh user@vps 'bash bootstrap.sh'
 ```
 
-Script ini memasang Docker, membuat user non-root, mengatur UFW (hanya 22, 80, 443), dan menyalakan unattended-upgrades.
+This script installs Docker, creates a non-root user, configures UFW (only 22, 80, 443), and enables unattended-upgrades.
 
-### Konfigurasi
+### Configuration
 
 ```bash
 ssh user@vps
 mkdir -p ~/nimbus && cd ~/nimbus
-# salin .env.prod — JANGAN pernah commit file ini
+# copy .env.prod — NEVER commit this file
 nano .env.prod
 ```
 
-Nilai yang **wajib** berbeda dari dev:
+Values that **must** differ from dev:
 
 ```bash
 APP_ENV=prod
-JWT_SECRET=<32+ karakter acak>
-INTERNAL_TOKEN=<32+ karakter acak>
-POSTGRES_PASSWORD=<kuat>
+JWT_SECRET=<32+ random characters>
+INTERNAL_TOKEN=<32+ random characters>
+POSTGRES_PASSWORD=<strong>
 GIN_MODE=release
-LOG_LEVEL=info          # bukan debug
-CORS_ALLOWED_ORIGINS=https://nimbus.domainmu.com
+LOG_LEVEL=info          # not debug
+CORS_ALLOWED_ORIGINS=https://nimbus.yourdomain.com
 ```
 
 ### Caddyfile
 
 ```
-nimbus.domainmu.com {
+nimbus.yourdomain.com {
     reverse_proxy gateway:8080
     encode gzip
     log {
@@ -681,7 +681,7 @@ nimbus.domainmu.com {
 }
 ```
 
-TLS diurus otomatis. Tidak ada certbot, tidak ada cron renewal.
+TLS is handled automatically. No certbot, no renewal cron job.
 
 ### Deploy
 
@@ -689,68 +689,68 @@ TLS diurus otomatis. Tidak ada certbot, tidak ada cron renewal.
 git push origin main
 ```
 
-GitHub Actions akan:
-1. Menjalankan lint dan test
-2. Membangun lima image dan mendorongnya ke GHCR dengan tag SHA commit
-3. SSH ke VPS, `docker compose pull`, lalu `docker compose up -d`
-4. Menunggu health check dan melakukan rollback jika gagal
+GitHub Actions will:
+1. Run lint and tests
+2. Build five images and push them to GHCR tagged with the commit SHA
+3. SSH into the VPS, `docker compose pull`, then `docker compose up -d`
+4. Wait for health checks and roll back on failure
 
-Deploy manual jika perlu:
+Manual deploy if needed:
 
 ```bash
 ssh user@vps 'cd ~/nimbus && ./deploy.sh'
 ```
 
-### Backup
+### Backups
 
 ```bash
-# cron harian, dipasang oleh bootstrap.sh
+# daily cron, installed by bootstrap.sh
 0 2 * * * cd ~/nimbus && ./scripts/backup.sh
 ```
 
-Melakukan `pg_dump` keempat database, mengompresnya, dan menyimpan 7 hari terakhir.
+Runs `pg_dump` on all four databases, compresses the output, and keeps the last 7 days.
 
-### Perkiraan biaya
+### Estimated cost
 
-| Komponen | Biaya |
+| Component | Cost |
 |---|---|
-| VPS 2 vCPU / 4GB (Contabo, DigitalOcean, Biznet) | ~Rp 80.000–150.000/bulan |
-| Domain | ~Rp 150.000/tahun |
-| Open-Meteo | Gratis |
-| **Total** | **di bawah Rp 200.000/bulan** |
+| VPS 2 vCPU / 4GB (Contabo, DigitalOcean, Biznet) | ~$5–10/month |
+| Domain | ~$10–15/year |
+| Open-Meteo | Free |
+| **Total** | **under $15/month** |
 
 ---
 
-## Konvensi Kode
+## Code Conventions
 
-### Aturan layer
+### Layer rules
 
-| Layer | Boleh | Dilarang |
+| Layer | Allowed | Forbidden |
 |---|---|---|
-| `controller` | Parsing request, validasi bentuk, panggil service, format response | Business logic, akses DB, panggil service lain |
-| `service` | Business logic, orkestrasi, transaksi, mapping model↔DTO | Menyentuh `gin.Context`, menulis SQL, mengembalikan `model` ke controller |
-| `repository` | Query database milik sendiri | Business logic, memanggil service, mengakses DB service lain |
-| `client` | HTTP call keluar, mapping response eksternal → DTO internal | Business logic, akses DB |
-| `model` | Struktur tabel + tag GORM | Tag JSON untuk API, business logic, apa pun soal HTTP |
-| `dto` | Tag validasi, bentuk request/response | Tag GORM, business logic |
+| `controller` | Parse the request, validate shape, call the service, format the response | Business logic, DB access, calling other services |
+| `service` | Business logic, orchestration, transactions, model↔DTO mapping | Touching `gin.Context`, writing SQL, returning a `model` to the controller |
+| `repository` | Query this service's own database | Business logic, calling a service, accessing another service's DB |
+| `client` | Outbound HTTP calls, mapping external responses → internal DTOs | Business logic, DB access |
+| `model` | Table structure + GORM tags | JSON tags for the API, business logic, anything HTTP-related |
+| `dto` | Validation tags, request/response shape | GORM tags, business logic |
 
-### Penamaan
+### Naming
 
 ```go
-// Interface: nama benda, tanpa awalan I
+// Interface: a noun, no "I" prefix
 type WeatherService interface { ... }
 type LocationClient interface { ... }
 
-// Implementasi: huruf kecil, tidak diekspor
+// Implementation: lowercase, unexported
 type weatherService struct { ... }
 
-// Konstruktor: New + nama interface, mengembalikan interface
+// Constructor: New + interface name, returns the interface
 func NewWeatherService(...) WeatherService { ... }
 ```
 
-### Error
+### Errors
 
-Setiap error yang menyeberangi batas layer harus berupa `*apperror.AppError`:
+Every error that crosses a layer boundary must be an `*apperror.AppError`:
 
 ```go
 var (
@@ -763,11 +763,11 @@ var (
 )
 ```
 
-Tiga error terakhir tidak ada di monolit. Mereka adalah bahasa baru yang harus kamu kuasai.
+The last three don't exist in a monolith. They're new vocabulary you need to master.
 
 ### Context
 
-`context.Context` adalah parameter **pertama** di setiap fungsi yang menyeberangi batas proses. Tidak ada `context.Background()` di dalam layer service — selalu turunkan dari request.
+`context.Context` is the **first** parameter in every function that crosses a process boundary. No `context.Background()` inside the service layer — always derive it from the request.
 
 ```go
 func (s *weatherService) GetCurrent(ctx context.Context, ...) // ✅
@@ -777,7 +777,7 @@ func (s *weatherService) GetCurrent(city string)              // ❌
 ### Logging
 
 ```go
-// ✅ Terstruktur, dengan correlation ID (otomatis dari ctx)
+// ✅ Structured, with a correlation ID (automatic from ctx)
 s.log.Info(ctx, "weather fetched",
     zap.String("city", city),
     zap.String("provider", "open-meteo"),
@@ -785,13 +785,13 @@ s.log.Info(ctx, "weather fetched",
     zap.Bool("cache_hit", false),
 )
 
-// ❌ Tidak bisa di-query, tidak bisa dikorelasikan
+// ❌ Not queryable, not correlatable
 log.Printf("got weather for %s", city)
 ```
 
-### Panggilan keluar
+### Outbound calls
 
-Setiap panggilan HTTP keluar **wajib** punya timeout eksplisit. Tidak ada pengecualian.
+Every outbound HTTP call **must** have an explicit timeout. No exceptions.
 
 ```go
 ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -803,40 +803,40 @@ defer cancel()
 ## Testing
 
 ```
-Piramida:
-  Integration (sedikit)  → alur lengkap lewat gateway, pakai testcontainers
-  Service     (banyak)   → business logic, repository & client di-mock
-  Client      (sedang)   → parsing response, perilaku retry & breaker
+Pyramid:
+  Integration (few)   → full flow through the gateway, using testcontainers
+  Service     (many)  → business logic, repository & client mocked
+  Client      (some)  → response parsing, retry & breaker behavior
 ```
 
-Yang **wajib** ditest di project ini, karena inilah inti pelajarannya:
+What's **mandatory** to test in this project, because this is the whole point of the lesson:
 
-- Perilaku `client` saat upstream mengembalikan 500
-- Perilaku `client` saat upstream timeout
-- Circuit breaker: membuka setelah N kegagalan, setengah-terbuka setelah cooldown
-- Konsumer event: idempotency saat `event_id` yang sama datang dua kali
-- Degradasi: weather-service tetap melayani `?lat=&lon=` saat location-service mati
+- `client` behavior when the upstream returns a 500
+- `client` behavior when the upstream times out
+- Circuit breaker: opens after N failures, half-opens after cooldown
+- Event consumer: idempotency when the same `event_id` arrives twice
+- Degradation: weather-service still serves `?lat=&lon=` when location-service is down
 
 ```bash
 make test
 make test-unit
-make test-integration      # butuh Docker
+make test-integration      # requires Docker
 make coverage
 ```
 
 ---
 
-## Referensi
+## References
 
 - [Go Project Layout](https://github.com/golang-standards/project-layout)
 - [Twelve-Factor App](https://12factor.net/)
-- [Open-Meteo API](https://open-meteo.com/en/docs) — gratis, tanpa API key
+- [Open-Meteo API](https://open-meteo.com/en/docs) — free, no API key
 - [NATS JetStream](https://docs.nats.io/nats-concepts/jetstream)
 - [OpenTelemetry Go](https://opentelemetry.io/docs/languages/go/)
 - [Caddy](https://caddyserver.com/docs/)
 
 ---
 
-## Lisensi
+## License
 
 MIT
